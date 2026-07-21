@@ -43,7 +43,8 @@ export default function Login() {
       // Get the user's email
       const userData = querySnapshot.docs[0].data();
       const email = userData.email;
-
+      console.log("Email from Firestore:", email);
+      console.log("Password entered:", password);
       // Login using the email
       await signInWithEmailAndPassword(auth, email, password);
 

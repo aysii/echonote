@@ -1,8 +1,24 @@
 import { useEffect, useState, useRef } from "react";
 import { auth, db } from "../src/firebase";
-import { collection, addDoc } from "firebase/firestore";
+import {
+  collection,
+  addDoc,
+} from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
 import jsPDF from "jspdf";
+import MeetingPanel from "../components/MeetingPanel";
+import ProfileMenu from "../components/ProfileMenu";
+import TranscriptArea from "../components/TranscriptArea";
+import Toolbar from "../components/Toolbar";
+import {
+  summarizeText,
+  translateText,
+} from "../services/aiService";
+import {
+  startSpeechRecognition,
+  stopSpeechRecognition,
+} from "../services/speechService";
+import { createMeeting as createMeetingService, meetingExists } from "../services/meetingService";
 
 export default function Home() {
   const nav = useNavigate();
@@ -21,7 +37,8 @@ export default function Home() {
 
   // PROFILE MENU
   const [showMenu, setShowMenu] = useState(false);
-
+  const [meetingName, setMeetingName] = useState("");
+  const [meetingCode, setMeetingCode] = useState("");
   useEffect(() => {
     if (!auth.currentUser) nav("/");
   }, [nav]);
@@ -30,87 +47,40 @@ export default function Home() {
   // 🎤 SPEECH RECOGNITION
   // ----------------------------------------
   const toggleListening = () => {
-    const SpeechRecognition =
-      window.SpeechRecognition || window.webkitSpeechRecognition;
-
     if (!isListening) {
-      if (!SpeechRecognition) {
-        alert("Speech Recognition API not supported.");
-        return;
-      }
-
-      manualStopRef.current = false;
-
-      // CLEAR textarea ONLY when START pressed
-      setText("");
-      setInterim("");
-
-      const recognition = new SpeechRecognition();
-      recognition.lang = "en-US";
-      recognition.continuous = true;
-      recognition.interimResults = true;
-
-      let silenceTimer = null;
-
-      recognition.onresult = (event) => {
-        let finalTranscript = "";
-        let interimTranscript = "";
-
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const transcript = event.results[i][0].transcript;
-
-          if (event.results[i].isFinal) {
-            finalTranscript += transcript + " ";
-          } else {
-            interimTranscript += transcript;
-          }
-        }
-
-        // Save only completed words permanently
-        if (finalTranscript !== "") {
-          setText((prev) => prev + finalTranscript);
-        }
-
-        // Show words while speaking
-        setInterim(interimTranscript);
-
-        clearTimeout(silenceTimer);
-        silenceTimer = setTimeout(() => {
-          recognition.stop();
-        }, 180000);
-      };
-
-      recognition.onerror = () => { };
-
-      recognition.onend = () => {
-        if (!manualStopRef.current) {
-          try { recognition.start(); } catch { }
-        }
-      };
-
-      recognition.start();
-      recRef.current = recognition;
-      setIsListening(true);
-
+      startSpeechRecognition({
+        setText,
+        setInterim,
+        setIsListening,
+        recRef,
+        manualStopRef,
+      });
     } else {
-      // STOP
-      manualStopRef.current = true;
-      recRef.current?.stop();
-      recRef.current = null;
-      setIsListening(false);
-
-      // Only clear interim
-      setInterim("");
+      stopSpeechRecognition({
+        recRef,
+        manualStopRef,
+        setInterim,
+        setIsListening,
+      });
     }
   };
-
-  const combinedText = () => (text + " " + interim).trim();
-
+  const combinedText = () => {
+    return (text + " " + interim).trim();
+  };
   // ----------------------------------------
   // 💾 SAVE NOTE
   // ----------------------------------------
   const saveNote = async () => {
     const payload = combinedText();
+
+    if (isListening) {
+      stopSpeechRecognition({
+        recRef,
+        manualStopRef,
+        setInterim,
+        setIsListening,
+      });
+    }
 
     if (!payload) {
       alert("Nothing to save");
@@ -136,75 +106,69 @@ export default function Home() {
   // ----------------------------------------
   const summarize = async () => {
     const input = combinedText();
-    if (!input) return alert("Nothing to summarize");
 
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: "Bearer YOUR_OPENAI_KEY",
-      },
-      body: JSON.stringify({
-        model: "gpt-4o-mini",
-        messages: [{ role: "user", content: `Summarize this:\n${input}` }],
-      }),
-    });
+    if (isListening) {
+      stopSpeechRecognition({
+        recRef,
+        manualStopRef,
+        setInterim,
+        setIsListening,
+      });
+    }
 
-    const data = await res.json();
-    setText(data?.choices?.[0]?.message?.content || "");
+    if (!input) {
+      alert("Nothing to summarize");
+      return;
+    }
+
+    const summary =
+      await summarizeText(input);
+
+    setText(summary);
+
     setInterim("");
   };
 
   // ----------------------------------------
   // 🌐 TRANSLATION
   // ----------------------------------------
-  const translateAPI = async (txt, lang) => {
-    if (!txt) return "";
-
-    const langMap = {
-      Filipino: "tl",
-      Spanish: "es",
-      French: "fr",
-      German: "de",
-      Japanese: "ja",
-      English: "en",
-    };
-
-    const target = langMap[lang] || "en";
-
-    try {
-      const res = await fetch("https://translate.astian.org/translate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          q: txt,
-          source: "auto",
-          target,
-          format: "text",
-        }),
-      });
-
-      const result = await res.json();
-      return result.translatedText || "";
-    } catch (err) {
-      console.error("Translation error:", err);
-      return "";
-    }
-  };
-
   const translate = async (lang) => {
     const input = combinedText();
-    if (!input) return alert("Nothing to translate");
+
+    if (isListening) {
+      stopSpeechRecognition({
+        recRef,
+        manualStopRef,
+        setInterim,
+        setIsListening,
+      });
+    }
+
+    if (!input) {
+      alert("Nothing to translate");
+      return;
+    }
 
     setTranslated("Translating...");
-    const output = await translateAPI(input, lang);
-    setTranslated(output || "Translation failed.");
+
+    const output =
+      await translateText(input, lang);
+
+    setTranslated(output);
   };
 
   // ----------------------------------------
   // 📄 EXPORT PDF
   // ----------------------------------------
   const exportPDF = () => {
+    if (isListening) {
+      stopSpeechRecognition({
+        recRef,
+        manualStopRef,
+        setInterim,
+        setIsListening,
+      });
+    }
     const payload = combinedText();
     if (!payload) return alert("Nothing to export");
 
@@ -225,122 +189,96 @@ export default function Home() {
     }
   };
 
+
+  const handleCreateMeeting = async () => {
+    console.log("Button clicked");
+
+    try {
+      console.log("Meeting Name:", meetingName);
+      console.log("Current User:", auth.currentUser);
+
+      const code = await createMeetingService(
+        meetingName,
+        auth.currentUser.uid
+      );
+
+      console.log("Meeting created:", code);
+
+      nav(`/meeting/${code}`);
+    } catch (err) {
+      console.error("Create Meeting Error:", err);
+      alert(err.message);
+    }
+  };
+
+  const handleJoinMeeting = async () => {
+    if (!meetingCode.trim()) {
+      alert("Please enter a meeting code.");
+      return;
+    }
+
+    try {
+      const exists = await meetingExists(
+        meetingCode.toUpperCase()
+      );
+
+      if (!exists) {
+        alert("Meeting not found.");
+        return;
+      }
+
+      nav(`/meeting/${meetingCode.toUpperCase()}`);
+    } catch (err) {
+      console.error(err);
+      alert(err.message);
+    }
+  };
   // ----------------------------------------
   // UI
   // ----------------------------------------
   return (
     <div style={{ position: "relative", padding: 20 }}>
       <h1>EchoNote</h1>
-
-      {/* PROFILE DROPDOWN */}
-      <div style={{ position: "absolute", top: 10, right: 10 }}>
-        <div
-          onClick={() => setShowMenu(!showMenu)}
-          style={{
-            width: 40,
-            height: 40,
-            borderRadius: "50%",
-            background: "#007bff",
-            color: "white",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            cursor: "pointer",
-            fontWeight: "bold",
-          }}
-        >
-          {auth.currentUser?.email?.[0].toUpperCase()}
-        </div>
-
-        {showMenu && (
-          <div
-            style={{
-              position: "absolute",
-              marginTop: 10,
-              right: 0,
-              width: 150,
-              background: "red",
-              border: "1px solid #ccc",
-              borderRadius: 6,
-              boxShadow: "0px 3px 6px rgba(0,0,0,0.1)",
-              zIndex: 20,
-            }}
-          >
-            <div
-              onClick={() => nav("/settings")}
-              style={{
-                padding: 10,
-                borderBottom: "1px solid #060505ff",
-                cursor: "pointer",
-              }}
-            >
-              ⚙ Settings
-            </div>
-
-            <div
-              onClick={logout}
-              style={{
-                padding: 10,
-                color: "white",
-                cursor: "pointer",
-              }}
-            >
-              🚪 Logout
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* CONTROL BAR */}
-      <div style={{ marginBottom: 8, marginTop: 20 }}>
-        <button onClick={toggleListening}>
-          {isListening ? "🎤 Stop Speaking" : "🎤 Start Speaking"}
-        </button>
-
-        <label style={{ marginLeft: 12 }}>
-          Language:
-          <select
-            value={targetLang}
-            onChange={(e) => setTargetLang(e.target.value)}
-            style={{ marginLeft: 6 }}
-          >
-            <option>Filipino</option>
-            <option>Spanish</option>
-            <option>French</option>
-            <option>German</option>
-            <option>Japanese</option>
-            <option>English</option>
-          </select>
-        </label>
-      </div>
-
-      {/* TEXT AREA */}
-      <textarea
-        rows="10"
-        cols="70"
-        value={text + (interim ? " " + interim : "")}
-        onChange={(e) => {
-          if (!isListening) {
-            // Only allow editing when NOT listening
-            setText(e.target.value);
-            setInterim("");
-          }
-        }}
+      <MeetingPanel
+        meetingName={meetingName}
+        setMeetingName={setMeetingName}
+        meetingCode={meetingCode}
+        setMeetingCode={setMeetingCode}
+        handleCreateMeeting={handleCreateMeeting}
+        handleJoinMeeting={handleJoinMeeting}
+        nav={nav}
       />
 
-      {/* ACTION BUTTONS */}
-      <div style={{ marginTop: 8 }}>
-        <button onClick={saveNote}>Save Note</button>
-        <button onClick={summarize} style={{ marginLeft: 8 }}>
-          Summarize
-        </button>
-        <button onClick={() => translate(targetLang)} style={{ marginLeft: 8 }}>
-          Translate Now
-        </button>
-        <button onClick={exportPDF} style={{ marginLeft: 8 }}>
-          Export PDF
-        </button>
-      </div>
+
+      <ProfileMenu
+        showMenu={showMenu}
+        setShowMenu={setShowMenu}
+        logout={logout}
+        nav={nav}
+      />
+
+
+      <Toolbar
+        isListening={isListening}
+        toggleListening={toggleListening}
+        targetLang={targetLang}
+        setTargetLang={setTargetLang}
+        saveNote={saveNote}
+        summarize={summarize}
+        translate={translate}
+        exportPDF={exportPDF}
+      />
+
+      {/* TEXT AREA */}
+      <TranscriptArea
+        text={text}
+        interim={interim}
+        isListening={isListening}
+        setText={setText}
+        setInterim={setInterim}
+      />
+
+
 
       {/* TRANSLATED TEXT */}
       {translated && (

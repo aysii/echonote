@@ -1,7 +1,12 @@
 import { useState, useEffect } from "react";
 import { auth, db } from "../src/firebase";
 import { reauthenticateWithCredential, EmailAuthProvider, updatePassword } from "firebase/auth";
-import { collection, query, where, getDocs } from "firebase/firestore";
+import {
+  collection,
+  query,
+  where,
+  getDocs,
+} from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
 
 export default function Settings() {
@@ -52,23 +57,31 @@ export default function Settings() {
   const loadHistory = async () => {
     try {
       const q = query(
-        collection(db, "notes"),
-        where("uid", "==", auth.currentUser.uid)
+        collection(db, "meetingHistory"),
+        where("hostUid", "==", auth.currentUser.uid)
       );
 
       const snap = await getDocs(q);
+
       const list = [];
 
       snap.forEach((doc) => {
         list.push({
           id: doc.id,
-          ...doc.data()
+          ...doc.data(),
         });
       });
 
-      setHistory(list.reverse());
+      list.sort(
+        (a, b) =>
+          b.createdAt.toMillis() -
+          a.createdAt.toMillis()
+      );
+
+      setHistory(list);
+
     } catch (err) {
-      console.error("History load error:", err);
+      console.log(err);
     }
   };
 
@@ -114,15 +127,37 @@ export default function Settings() {
         {history.length === 0 ? (
           <p>No history found.</p>
         ) : (
-          <ul style={{ paddingLeft: 15 }}>
+          <div style={{ marginTop: 20 }}>
             {history.map((item) => (
-              <li key={item.id} style={{ marginBottom: 10 }}>
-                <strong>{new Date(item.created.toDate()).toLocaleString()}</strong>
-                <br />
-                {item.text}
-              </li>
+              <div
+                key={item.id}
+                onClick={() =>
+                  nav(`/history/${item.id}`)
+                }
+                style={{
+                  border: "1px solid gray",
+                  padding: 15,
+                  borderRadius: 10,
+                  marginBottom: 15,
+                  cursor: "pointer",
+                }}
+              >
+                <h4 style={{ margin: 0 }}>
+                  {item.fileType}
+                </h4>
+
+                <p style={{ margin: "8px 0" }}>
+                  {item.meetingName}
+                </p>
+
+                <small>
+                  {item.createdAt
+                    ?.toDate()
+                    .toLocaleString()}
+                </small>
+              </div>
             ))}
-          </ul>
+          </div>
         )}
       </div>
 
